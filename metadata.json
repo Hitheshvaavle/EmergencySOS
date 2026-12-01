@@ -1,0 +1,6 @@
+{
+  "name": "Emergency SOS - Smart Personal Safety & Alert System",
+  "description": "A personal safety and emergency alert web application with live GPS location capture, emergency contact management, SOS alert tracking, notifications, and role-based administration.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

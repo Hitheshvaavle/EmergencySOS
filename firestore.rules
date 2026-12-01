@@ -1,0 +1,256 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == 'vaavlehema@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserPreferences(prefs) {
+      return prefs is map &&
+        prefs.keys().hasOnly(['shareLocationByDefault', 'sosCooldownSeconds', 'defaultAlertType']) &&
+        (!('shareLocationByDefault' in prefs) || prefs.shareLocationByDefault is bool) &&
+        (!('sosCooldownSeconds' in prefs) || (prefs.sosCooldownSeconds is number && prefs.sosCooldownSeconds >= 5 && prefs.sosCooldownSeconds <= 300)) &&
+        (!('defaultAlertType' in prefs) || (prefs.defaultAlertType is string && prefs.defaultAlertType.size() <= 40 && prefs.defaultAlertType in ['SOS Emergency', 'Medical', 'Personal Safety', 'Roadside']));
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'phone', 'role', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'role', 'photoURL', 'isActive', 'preferences', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.phone is string && data.phone.size() <= 24 &&
+        data.role is string && data.role.size() <= 16 && data.role in ['user', 'admin'] &&
+        (!('photoURL' in data) || isValidOptionalString(data.photoURL, 1024)) &&
+        data.isActive is bool &&
+        (!('preferences' in data) || isValidUserPreferences(data.preferences)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEmergencyContact(data, contactId) {
+      return data.keys().hasAll(['contactId', 'ownerUid', 'name', 'phone', 'relationship', 'isPrimary', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['contactId', 'ownerUid', 'name', 'phone', 'email', 'relationship', 'isPrimary', 'createdAt', 'updatedAt']) &&
+        isValidId(data.contactId) &&
+        data.contactId == contactId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 20 &&
+        data.phone.matches('^\\+?[0-9\\-()\\s]{7,20}$') &&
+        (!('email' in data) || isValidOptionalString(data.email, 254)) &&
+        data.relationship is string && data.relationship.size() >= 2 && data.relationship.size() <= 60 &&
+        data.isPrimary is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSosAlert(data, alertId) {
+      return data.keys().hasAll(['alertId', 'userId', 'userName', 'userPhone', 'status', 'alertType', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['alertId', 'userId', 'userName', 'userPhone', 'latitude', 'longitude', 'accuracy', 'mapUrl', 'message', 'status', 'alertType', 'createdAt', 'updatedAt', 'resolvedAt']) &&
+        isValidId(data.alertId) &&
+        data.alertId == alertId &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        data.userPhone is string && data.userPhone.size() <= 24 &&
+        (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        (!('accuracy' in data) || data.accuracy == null || (data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100000)) &&
+        (!('mapUrl' in data) || isValidOptionalString(data.mapUrl, 512)) &&
+        (!('message' in data) || isValidOptionalString(data.message, 500)) &&
+        data.status is string && data.status.size() <= 24 && data.status in ['Active', 'Acknowledged', 'Resolved', 'Cancelled'] &&
+        data.alertType is string && data.alertType.size() <= 40 && data.alertType in ['SOS Emergency', 'Medical', 'Personal Safety', 'Roadside'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp);
+    }
+
+    function isValidNotification(data, notificationId) {
+      return data.keys().hasAll(['notificationId', 'userId', 'title', 'message', 'type', 'isRead', 'createdAt']) &&
+        data.keys().hasOnly(['notificationId', 'userId', 'title', 'message', 'type', 'relatedAlertId', 'isRead', 'createdAt']) &&
+        isValidId(data.notificationId) &&
+        data.notificationId == notificationId &&
+        isValidId(data.userId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.type is string && data.type.size() <= 24 && data.type in ['sos', 'resolved', 'contact', 'profile', 'security'] &&
+        (!('relatedAlertId' in data) || isValidOptionalString(data.relatedAlertId, 128)) &&
+        data.isRead is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAppSettings(data, uid) {
+      return data.keys().hasAll(['uid', 'theme', 'notifyOnSos', 'notifyOnContactChange', 'shareLocationByDefault', 'sosCooldownSeconds', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'theme', 'notifyOnSos', 'notifyOnContactChange', 'shareLocationByDefault', 'sosCooldownSeconds', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.theme is string && data.theme.size() <= 16 && data.theme in ['light', 'dark'] &&
+        data.notifyOnSos is bool &&
+        data.notifyOnContactChange is bool &&
+        data.shareLocationByDefault is bool &&
+        data.sosCooldownSeconds is number && data.sosCooldownSeconds >= 5 && data.sosCooldownSeconds <= 300 &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isSignedIn() && isValidId(uid) && request.auth.uid == uid &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().isActive == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'user' || (incoming().role == 'admin' && isBootstrappedAdmin()));
+      allow update: if isSignedIn() && isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'updatedAt'])) ||
+          (request.auth.uid == uid && existing().isActive == true &&
+            incoming().role == existing().role &&
+            incoming().isActive == existing().isActive &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'photoURL', 'preferences', 'updatedAt']) ||
+              (incoming().email == request.auth.token.email &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'phone', 'photoURL', 'preferences', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isAdmin() && isValidId(uid) &&
+        isValidAdminRecord(incoming(), uid) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    match /emergencyContacts/{contactId} {
+      allow get: if isSignedIn() && isValidId(contactId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isSignedIn() && isValidId(contactId) &&
+        isValidEmergencyContact(incoming(), contactId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(contactId) &&
+        isValidEmergencyContact(incoming(), contactId) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().contactId == existing().contactId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'relationship', 'isPrimary', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(contactId) && existing().ownerUid == request.auth.uid;
+    }
+
+    match /sosAlerts/{alertId} {
+      allow get: if isSignedIn() && isValidId(alertId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isSignedIn() && isValidId(alertId) &&
+        isValidSosAlert(incoming(), alertId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'Active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('resolvedAt' in incoming()) || incoming().resolvedAt == null);
+      allow update: if isSignedIn() && isValidId(alertId) &&
+        isValidSosAlert(incoming(), alertId) &&
+        incoming().userId == existing().userId &&
+        incoming().alertId == existing().alertId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAt', 'updatedAt'])) ||
+          (existing().userId == request.auth.uid &&
+            existing().status in ['Active', 'Acknowledged'] &&
+            incoming().status in ['Resolved', 'Cancelled'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAt', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isSignedIn() && isValidId(notificationId) &&
+        isValidNotification(incoming(), notificationId) &&
+        (incoming().userId == request.auth.uid || isAdmin()) &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isValidId(notificationId) &&
+        isValidNotification(incoming(), notificationId) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().notificationId == existing().notificationId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isSignedIn() && isValidId(notificationId) && existing().userId == request.auth.uid;
+    }
+
+    match /appSettings/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidAppSettings(incoming(), uid) &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidAppSettings(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'notifyOnSos', 'notifyOnContactChange', 'shareLocationByDefault', 'sosCooldownSeconds', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}
